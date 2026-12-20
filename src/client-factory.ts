@@ -1,10 +1,10 @@
-import { AuvikClient as AuvikSdkClient, type AuvikRegion } from '@wyre-technology/node-auvik';
+import { AuvikClient as AuvikSdkClient, type AuvikRegion } from '@gdstechnology/node-auvik';
 import type { AuvikCredentials } from './credentials.js';
 
 // Tool-facing client interface. Tool handlers consume `{ data, ... }`-shaped
 // responses: list calls check `response.data` / `response.data.length`, and
 // single-get calls check `response.data`. The adapter in createAuvikClient maps
-// this interface onto the real @wyre-technology/node-auvik SDK, which returns a
+// this interface onto the real @gdstechnology/node-auvik (packages/node-auvik) SDK, which returns a
 // `Page<T>` (`{ data: [...], links, meta }`) for lists and a flattened object
 // for single gets — so get results are wrapped in `{ data }` to preserve the
 // shape the handlers expect.

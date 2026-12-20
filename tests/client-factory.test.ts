@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { createAuvikClient } from '../src/client-factory.js';
 
-// Integration test of the adapter + real @wyre-technology/node-auvik SDK: we
+// Integration test of the adapter + real @gdstechnology/node-auvik (packages/node-auvik) SDK: we
 // stub global fetch and assert (a) each tool-facing method drives the SDK to the
 // correct Auvik API path, and (b) single-get results are wrapped in `{ data }`
 // while list results keep their `{ data: [...] }` Page shape. region is set to

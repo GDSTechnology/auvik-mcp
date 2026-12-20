@@ -75,67 +75,10 @@ const statusCall = {
   params: { name: 'auvik_status', arguments: {} },
 };
 
-describe('HTTP transport fail-closed auth', () => {
-  it('refuses to start when CONDUIT_S2S_SECRET is unset', async () => {
-    delete process.env.CONDUIT_S2S_SECRET;
-    delete process.env.MCP_ALLOW_INSECURE_DEV;
-    process.env.AUVIK_API_KEY = CANARY_API_KEY;
-    const { errors } = silenceLogs();
-    vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null) => {
-      throw new Error(`process.exit:${code}`);
-    });
-
-    await expect(startHttpTransport()).rejects.toThrow('process.exit:1');
-    const logged = errors.join('\n');
-    expect(logged).toContain('CONDUIT_S2S_SECRET is empty');
-    expect(logged).toContain('Refusing to start');
-    assertNoSecrets(logged);
-  });
-
-  it('refuses to start when CONDUIT_S2S_SECRET is empty', async () => {
-    process.env.CONDUIT_S2S_SECRET = '';
-    process.env.MCP_ALLOW_INSECURE_DEV = 'true';
-    process.env.AUVIK_API_KEY = CANARY_API_KEY;
-    const { errors } = silenceLogs();
-    vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null) => {
-      throw new Error(`process.exit:${code}`);
-    });
-
-    await expect(startHttpTransport()).rejects.toThrow('process.exit:1');
-    expect(errors.join('\n')).toContain('Refusing to start');
-  });
-
-  it('starts with a loud warning when MCP_ALLOW_INSECURE_DEV=1', async () => {
+describe('HTTP transport conditional S2S auth (GDS)', () => {
+  it('starts without CONDUIT_S2S_SECRET, logs one warning and does not exit', async () => {
     delete process.env.CONDUIT_S2S_SECRET;
     delete process.env.MCP_HTTP_HOST;
-    process.env.MCP_ALLOW_INSECURE_DEV = '1';
-    process.env.MCP_HTTP_PORT = '0';
-    process.env.AUVIK_API_KEY = CANARY_API_KEY;
-    const { errors } = silenceLogs();
-
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null) => {
-      throw new Error(`process.exit:${code}`);
-    });
-
-    const server = await startHttpTransport();
-    servers.push(server);
-
-    expect(exitSpy).not.toHaveBeenCalled();
-    const logged = errors.join('\n');
-    expect(logged).toContain('WARNING:');
-    expect(logged).toContain('MCP_ALLOW_INSECURE_DEV=1');
-    expect(logged).toContain('WITHOUT service-to-service authentication');
-    assertNoSecrets(logged);
-
-    const address = server.address();
-    expect(address).toMatchObject({ address: '127.0.0.1' });
-    expect(logged).not.toContain('not a loopback address');
-  });
-
-  it('binds 127.0.0.1 when the dev bypass is set and MCP_HTTP_HOST is non-loopback', async () => {
-    delete process.env.CONDUIT_S2S_SECRET;
-    process.env.MCP_ALLOW_INSECURE_DEV = '1';
-    process.env.MCP_HTTP_HOST = '0.0.0.0';
     process.env.MCP_HTTP_PORT = '0';
     process.env.AUVIK_API_KEY = CANARY_API_KEY;
     const { errors } = silenceLogs();
@@ -148,15 +91,85 @@ describe('HTTP transport fail-closed auth', () => {
 
     expect(exitSpy).not.toHaveBeenCalled();
     const logged = errors.join('\n');
-    expect(logged).toContain('MCP_HTTP_HOST=0.0.0.0 is not a loopback address');
-    expect(logged).toContain('Binding 127.0.0.1 only');
+    expect(errors.filter((line) => line.includes('CONDUIT_S2S_SECRET is not set'))).toHaveLength(1);
+    expect(logged).toContain('X-Gateway-S2S is NOT checked');
     assertNoSecrets(logged);
     expect(server.address()).toMatchObject({ address: '127.0.0.1' });
   });
 
+  it('treats an empty CONDUIT_S2S_SECRET like an unset one', async () => {
+    process.env.CONDUIT_S2S_SECRET = '';
+    process.env.MCP_HTTP_PORT = '0';
+    process.env.MCP_HTTP_HOST = '127.0.0.1';
+    const { errors } = silenceLogs();
+
+    const server = await startHttpTransport();
+    servers.push(server);
+    expect(errors.join('\n')).toContain('CONDUIT_S2S_SECRET is not set');
+  });
+
+  it('honors MCP_HTTP_HOST=0.0.0.0 without the secret (kvm1 behaviour)', async () => {
+    delete process.env.CONDUIT_S2S_SECRET;
+    process.env.MCP_HTTP_HOST = '0.0.0.0';
+    process.env.MCP_HTTP_PORT = '0';
+    silenceLogs();
+
+    const server = await startHttpTransport();
+    servers.push(server);
+    expect(server.address()).toMatchObject({ address: '0.0.0.0' });
+  });
+
+  it('without the secret, serves /mcp unsigned and defaults to env credentials', async () => {
+    delete process.env.CONDUIT_S2S_SECRET;
+    delete process.env.AUTH_MODE;
+    process.env.MCP_HTTP_HOST = '127.0.0.1';
+    process.env.MCP_HTTP_PORT = '0';
+    process.env.AUVIK_USERNAME = ENV_USERNAME;
+    process.env.AUVIK_API_KEY = ENV_API_KEY;
+    process.env.AUVIK_REGION = 'us1';
+    silenceLogs();
+
+    const server = await startHttpTransport();
+    servers.push(server);
+    const port = await listenPort(server);
+
+    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders(),
+      body: JSON.stringify(statusCall),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    const status = JSON.parse(body.result.content[0].text) as { region: string; hasCredentials: boolean };
+    expect(status.hasCredentials).toBe(true);
+    expect(status.region).toBe('us1');
+  });
+
+  it('defaults AUTH_MODE to gateway when the secret is set', async () => {
+    process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
+    delete process.env.AUTH_MODE;
+    process.env.MCP_HTTP_HOST = '127.0.0.1';
+    process.env.MCP_HTTP_PORT = '0';
+    process.env.AUVIK_USERNAME = ENV_USERNAME;
+    process.env.AUVIK_API_KEY = ENV_API_KEY;
+    const { errors } = silenceLogs();
+
+    const server = await startHttpTransport();
+    servers.push(server);
+    expect(errors.join('\n')).not.toContain('CONDUIT_S2S_SECRET is not set');
+    const port = await listenPort(server);
+
+    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: mcpHeaders({ 'x-gateway-s2s': mintHeader(S2S_SECRET) }),
+      body: JSON.stringify(statusCall),
+    });
+    expect(response.status).toBe(401);
+    expect((await response.json()).error.code).toBe(-32001);
+  });
+
   it('honors a non-loopback MCP_HTTP_HOST when CONDUIT_S2S_SECRET is set', async () => {
     process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
-    delete process.env.MCP_ALLOW_INSECURE_DEV;
     process.env.MCP_HTTP_HOST = '0.0.0.0';
     process.env.MCP_HTTP_PORT = '0';
     const { errors } = silenceLogs();
@@ -170,7 +183,6 @@ describe('HTTP transport fail-closed auth', () => {
 
   it('returns 401 when the S2S header is missing or invalid', async () => {
     process.env.CONDUIT_S2S_SECRET = S2S_SECRET;
-    process.env.MCP_ALLOW_INSECURE_DEV = '';
     process.env.MCP_HTTP_HOST = '127.0.0.1';
     process.env.MCP_HTTP_PORT = '0';
     process.env.AUTH_MODE = 'gateway';

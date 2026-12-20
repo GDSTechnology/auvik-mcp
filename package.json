@@ -1,18 +1,18 @@
 {
-  "name": "@wyre-ai/auvik-mcp",
+  "name": "@gdstechnology/auvik-mcp",
   "version": "0.1.0",
   "description": "MCP server for the Auvik network monitoring API",
   "type": "module",
   "main": "./dist/index.js",
-  "author": "WYRE Technology",
+  "author": "WYRE Technology (original); GDS Technology (fork)",
   "license": "Apache-2.0",
-  "homepage": "https://github.com/WYRE-AI/auvik-mcp#readme",
+  "homepage": "https://github.com/GDSTechnology/auvik-mcp#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/WYRE-AI/auvik-mcp.git"
+    "url": "https://github.com/GDSTechnology/auvik-mcp.git"
   },
   "bugs": {
-    "url": "https://github.com/WYRE-AI/auvik-mcp/issues"
+    "url": "https://github.com/GDSTechnology/auvik-mcp/issues"
   },
   "keywords": [
     "auvik",
@@ -24,18 +24,19 @@
     "rmm"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "npm run build:lib && tsup",
     "dev": "tsup --watch",
     "start": "node dist/index.js",
     "start:http": "MCP_TRANSPORT=http node dist/index.js",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
-    "clean": "rm -rf dist"
+    "test": "npm run build:lib && vitest run && npm test -w @gdstechnology/node-auvik",
+    "typecheck": "npm run build:lib && tsc --noEmit",
+    "lint": "npm run build:lib && tsc --noEmit && npm run lint -w @gdstechnology/node-auvik",
+    "clean": "rm -rf dist packages/node-auvik/dist",
+    "build:lib": "npm run build -w @gdstechnology/node-auvik"
   },
   "dependencies": {
+    "@gdstechnology/node-auvik": "1.3.2-gds.1",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "@wyre-technology/node-auvik": "^1.3.1",
     "dotenv": "^17.4.2",
     "zod": "^4.6.5"
   },
@@ -54,5 +55,9 @@
   },
   "overrides": {
     "tar@^7.0.0": "^7.5.24"
-  }
+  },
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ]
 }

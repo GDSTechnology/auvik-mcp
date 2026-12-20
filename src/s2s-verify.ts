@@ -14,10 +14,9 @@
  * here. This function doesn't need to know that; it just checks whatever
  * secret it's handed.
  *
- * Empty secret => always returns false. That is not a production bypass:
- * the HTTP transport refuses to start when CONDUIT_S2S_SECRET is empty,
- * unless MCP_ALLOW_INSECURE_DEV=1, which is local development only and
- * listens on 127.0.0.1.
+ * Empty secret => always returns false. The GDS fork treats an empty
+ * CONDUIT_S2S_SECRET as "S2S enforcement off" (logged at startup) and does
+ * not call this at all; see src/http-transport.ts and CHANGELOG.GDS.md.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 

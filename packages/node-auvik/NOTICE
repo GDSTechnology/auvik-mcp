@@ -1,0 +1,13 @@
+node-auvik (vendored copy)
+
+This directory is a copy of the node-auvik client library by WYRE Technology,
+taken from https://github.com/GDSTechnology/node-auvik (a fork of
+https://github.com/WYRE-AI/node-auvik) at commit
+48a8db6c06a246c1c21e2d4dba36f11504c84b12 (release 1.3.2).
+
+It is licensed under the Apache License, Version 2.0 (see LICENSE in this
+directory). GDS Technology, LLC vendored it into auvik-mcp in December 2026 so
+the server builds from the public npm registry only. Changes from the original:
+the package name (@wyre-ai/node-auvik -> @gdstechnology/node-auvik), private
+workspace packaging (package.json scripts and metadata), and this NOTICE file.
+The library source under src/ and tests/ is unchanged.

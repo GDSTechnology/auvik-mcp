@@ -1,5 +1,7 @@
 # Auvik MCP Server
 
+> **GDS fork.** This is GDS Technology's own build of WYRE's auvik-mcp. It builds from the public npm registry only: the Auvik client library is vendored in [`packages/node-auvik`](packages/node-auvik) (Apache-2.0, see its NOTICE). HTTP service-to-service auth is conditional: see [GDS: conditional S2S auth](#gds-conditional-s2s-auth) and [CHANGELOG.GDS.md](CHANGELOG.GDS.md). Images: `ghcr.io/gdstechnology/auvik-mcp`, built with `scripts/build-image.sh` (linux/amd64).
+
 MCP server for the Auvik network monitoring API. This server provides tools to interact with Auvik's network monitoring platform, allowing you to manage devices, networks, alerts, and more.
 
 ## Features
@@ -74,10 +76,13 @@ AUVIK_REGION=us1  # Optional: us1, us2, us3, us4, us5, us6, lnx, eu1, eu2, au1, 
 
 The stdio transport reads those variables and is not affected by HTTP service-to-service auth.
 
-#### HTTP transport:
-`CONDUIT_S2S_SECRET` is required. If it is empty, the HTTP server logs an error and exits non-zero. It never prints the secret. Set `MCP_ALLOW_INSECURE_DEV=1` only for local development to start without the secret; the process logs a loud warning, does not check `X-Gateway-S2S`, and binds `127.0.0.1` only. A non-loopback `MCP_HTTP_HOST` (including `0.0.0.0`) is ignored in that mode and the override is logged.
+#### GDS: conditional S2S auth
 
-`MCP_HTTP_HOST` defaults to `127.0.0.1` when unset. Set `0.0.0.0` only when `CONDUIT_S2S_SECRET` is set. The container image does that and sets `AUTH_MODE=gateway`.
+- **`CONDUIT_S2S_SECRET` set:** enforced exactly as upstream. Every `/mcp` request needs a valid `X-Gateway-S2S` header, `MCP_HTTP_HOST` is honored, and `AUTH_MODE` defaults to `gateway` (as the upstream image sets it).
+- **`CONDUIT_S2S_SECRET` unset or empty:** GDS compatibility mode, matching the pre-S2S images GDS runs, whose callers (n8n, the OpenAI tunnel-client) cannot sign `X-Gateway-S2S`. `/mcp` is not signature-checked, `MCP_HTTP_HOST` is honored (`0.0.0.0` is allowed), and `AUTH_MODE` defaults to `env`. The server logs one warning at startup. **Publish the port on loopback only** (`-p 127.0.0.1:8080:8080`); that is what keeps it private.
+- An explicit `AUTH_MODE` always wins. `MCP_ALLOW_INSECURE_DEV` from upstream is no longer used.
+
+The secret is never logged. `MCP_HTTP_HOST` defaults to `127.0.0.1` when unset; the container image sets `0.0.0.0`.
 
 #### Gateway mode (`AUTH_MODE=gateway`):
 Every `/mcp` request must include:
@@ -88,20 +93,25 @@ Every `/mcp` request must include:
 A request missing the username or API key gets `401` and does not fall back to `AUVIK_USERNAME` / `AUVIK_API_KEY` in the process environment. When `CONDUIT_S2S_SECRET` is set, the request must also include a valid `X-Gateway-S2S` header.
 
 #### Single-tenant HTTP (`AUTH_MODE=env`):
-`/mcp` still requires a valid `X-Gateway-S2S` header. Vendor credentials come from the `AUVIK_*` environment variables when the request does not carry `x-auvik-username` and `x-auvik-api-key`.
+`/mcp` requires a valid `X-Gateway-S2S` header when `CONDUIT_S2S_SECRET` is set. Vendor credentials come from the `AUVIK_*` environment variables when the request does not carry `x-auvik-username` and `x-auvik-api-key`.
 
 ### Docker
 
 ```bash
-# Pull from GitHub Container Registry
-docker pull ghcr.io/wyre-ai/auvik-mcp:latest
+# Build the GDS image (linux/amd64, tagged :<version> and :<short-sha>)
+scripts/build-image.sh
 
-# Run with the gateway S2S secret. The image sets AUTH_MODE=gateway and
-# MCP_HTTP_HOST=0.0.0.0; publish the port on loopback unless a proxy sits in front.
+# Gateway mode: with the S2S secret, AUTH_MODE defaults to gateway.
 docker run -d \
   -p 127.0.0.1:8080:8080 \
   -e CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" \
-  ghcr.io/wyre-ai/auvik-mcp:latest
+  ghcr.io/gdstechnology/auvik-mcp:<version>
+
+# GDS single-tenant (no S2S secret): AUTH_MODE defaults to env; loopback port only.
+docker run -d \
+  -p 127.0.0.1:8080:8080 \
+  -e AUVIK_USERNAME -e AUVIK_API_KEY -e AUVIK_REGION \
+  ghcr.io/gdstechnology/auvik-mcp:<version>
 ```
 
 ### Docker Compose
@@ -152,11 +162,12 @@ npm run build
 # Run with stdio transport
 npm start
 
-# Run with HTTP transport (refuses to start until CONDUIT_S2S_SECRET is set)
+# Run with HTTP transport, S2S enforced
 CONDUIT_S2S_SECRET="$CONDUIT_S2S_SECRET" npm run start:http
 
-# Local HTTP only, without a service-to-service secret (always binds 127.0.0.1)
-MCP_ALLOW_INSECURE_DEV=1 npm run start:http
+# HTTP without a service-to-service secret (GDS compatibility mode; one warning,
+# binds 127.0.0.1 unless MCP_HTTP_HOST says otherwise)
+npm run start:http
 ```
 
 ## Usage
@@ -250,6 +261,8 @@ npm run build
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
 ## Verifying the image
+
+This section is about upstream's images. GDS images (`ghcr.io/gdstechnology/auvik-mcp`) are built with `scripts/build-image.sh` and pinned by digest; they are not cosign-signed.
 
 Release images on `ghcr.io/wyre-ai/auvik-mcp` are signed with
 [cosign](https://docs.sigstore.dev/cosign/overview/) keyless signing (Sigstore,

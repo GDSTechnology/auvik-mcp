@@ -4,16 +4,19 @@ import { createServer } from './server.js';
 import { credentialsStorage, type AuvikCredentials } from './credentials.js';
 import { verifyS2sHeader, S2S_HEADER } from './s2s-verify.js';
 
-const MISSING_S2S_SECRET_ERROR =
-  'ERROR: Refusing to start the HTTP server because CONDUIT_S2S_SECRET is empty. ' +
-  'An empty secret would accept unauthenticated /mcp requests (CWE-306). ' +
-  'Set CONDUIT_S2S_SECRET to the gateway-provisioned service-to-service secret, ' +
-  'or set MCP_ALLOW_INSECURE_DEV=1 to bypass this check for local development only.';
-
-const INSECURE_DEV_WARNING =
-  'WARNING: MCP_ALLOW_INSECURE_DEV=1 is set and CONDUIT_S2S_SECRET is empty. ' +
-  'The HTTP server is starting WITHOUT service-to-service authentication and listens on 127.0.0.1 only. ' +
-  'Do not use MCP_ALLOW_INSECURE_DEV outside local development.';
+// GDS fork (CHANGELOG.GDS.md): S2S enforcement is CONDITIONAL.
+// - CONDUIT_S2S_SECRET set: enforced exactly as upstream (every /mcp request
+//   needs a valid X-Gateway-S2S header; MCP_HTTP_HOST honored; AUTH_MODE
+//   defaults to gateway, as the upstream image sets it).
+// - CONDUIT_S2S_SECRET unset/empty: behaves like the pre-S2S images GDS runs
+//   on kvm1, whose callers (n8n, the OpenAI tunnel-client) cannot sign
+//   X-Gateway-S2S. No S2S check, MCP_HTTP_HOST honored (0.0.0.0 allowed; the
+//   host publishes the port on loopback only), AUTH_MODE defaults to env.
+//   One warning is logged at startup.
+const NO_S2S_SECRET_WARNING =
+  'WARNING: CONDUIT_S2S_SECRET is not set. X-Gateway-S2S is NOT checked on /mcp ' +
+  '(GDS compatibility mode for callers that cannot sign it). ' +
+  'Publish the port on loopback only, or set CONDUIT_S2S_SECRET to enforce gateway signing.';
 
 const LOOPBACK_HOST = '127.0.0.1';
 
@@ -34,44 +37,26 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1';
+/** MCP_HTTP_HOST when set, else loopback. Honored in both modes. */
+function resolveListenHost(): string {
+  return (process.env.MCP_HTTP_HOST || '').trim() || LOOPBACK_HOST;
 }
 
 /**
- * The insecure-dev bypass skips S2S, so it must not honor a public bind such
- * as the image default 0.0.0.0. Non-loopback MCP_HTTP_HOST is overridden.
+ * Explicit AUTH_MODE wins. Otherwise gateway when the S2S secret is set
+ * (upstream image behaviour) and env when it is not (kvm1 behaviour).
  */
-function resolveListenHost(s2sSecret: string): string {
-  const configured = (process.env.MCP_HTTP_HOST || '').trim() || LOOPBACK_HOST;
-  if (s2sSecret) return configured;
-  if (!isLoopbackHost(configured)) {
-    console.error(
-      `WARNING: MCP_HTTP_HOST=${configured} is not a loopback address. ` +
-      'MCP_ALLOW_INSECURE_DEV=1 without CONDUIT_S2S_SECRET cannot listen there. ' +
-      `Binding ${LOOPBACK_HOST} only.`,
-    );
-  }
-  return LOOPBACK_HOST;
+export function resolveAuthMode(s2sSecret: string): 'gateway' | 'env' {
+  const configured = (process.env.AUTH_MODE || '').trim().toLowerCase();
+  if (configured === 'gateway' || configured === 'env') return configured;
+  return s2sSecret ? 'gateway' : 'env';
 }
 
-/**
- * Fail closed: an empty CONDUIT_S2S_SECRET used to skip X-Gateway-S2S checks.
- * Refuse to listen unless the operator explicitly opts into insecure local dev.
- * Never include the secret value in the log.
- */
+/** Never include the secret value in a log. */
 function resolveS2sSecret(): string {
   const secret = process.env.CONDUIT_S2S_SECRET || '';
-  if (secret) return secret;
-  if (process.env.MCP_ALLOW_INSECURE_DEV === '1') {
-    console.error('================================================================');
-    console.error(INSECURE_DEV_WARNING);
-    console.error('================================================================');
-    return '';
-  }
-  console.error(MISSING_S2S_SECRET_ERROR);
-  process.exit(1);
+  if (!secret) console.error(NO_S2S_SECRET_WARNING);
+  return secret;
 }
 
 // Uses the raw node:http server (not Fastify) to match the WYRE MCP fleet
@@ -81,10 +66,8 @@ function resolveS2sSecret(): string {
 export async function startHttpTransport(): Promise<Server> {
   const s2sSecret = resolveS2sSecret();
   const port = parseInt(process.env.MCP_HTTP_PORT || '8080', 10);
-  // Loopback unless the operator opts into a wider bind. A wider bind is
-  // honored only when CONDUIT_S2S_SECRET is set. The insecure-dev bypass
-  // always listens on 127.0.0.1, including when the image sets 0.0.0.0.
-  const host = resolveListenHost(s2sSecret);
+  const host = resolveListenHost();
+  const authMode = resolveAuthMode(s2sSecret);
 
   const httpServer = createHttpServer(async (req, res) => {
     // Only the path is used, so parse against a fixed base rather than the
@@ -120,8 +103,8 @@ export async function startHttpTransport(): Promise<Server> {
       return;
     }
 
-    // Empty s2sSecret is only reachable when MCP_ALLOW_INSECURE_DEV=1; startup
-    // refuses otherwise. A configured secret is always enforced.
+    // A configured secret is always enforced. Empty means GDS compatibility
+    // mode (see the top of this file), warned about at startup.
     if (s2sSecret && !verifyS2sHeader(headerValue(req.headers[S2S_HEADER]), s2sSecret)) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(S2S_UNAUTHORIZED));
@@ -153,7 +136,7 @@ export async function startHttpTransport(): Promise<Server> {
     // x-auvik-username and x-auvik-api-key headers. Reject explicitly if
     // missing rather than falling through — falling through would resolve
     // credentials from the process environment, which is not request-scoped.
-    if (process.env.AUTH_MODE === 'gateway') {
+    if (authMode === 'gateway') {
       if (!username || !apiKey) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(GATEWAY_CREDENTIALS_UNAUTHORIZED));

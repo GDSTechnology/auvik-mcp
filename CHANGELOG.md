@@ -7,15 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Upgrade busybox in the container image to 1.38.0-r13 or later (`apk upgrade --no-cache busybox busybox-binsh` in the runtime stage). This clears CVE-2026-124747 (high), CVE-2026-38753 and CVE-2026-38755 (medium), and CVE-2025-60876 (low), which the `node:26-alpine` base still ships as busybox 1.38.0-r9.
+- Bump vite to 8.4.3 (via lockfile refresh) to fix CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 in the dev server (WYREAI-2194).
+
 ### Added
 - **`auvik_raw_request` tool** — a generic escape hatch (parity with `autotask_raw_request`) for any Auvik endpoint or query param the typed tools don't expose. Takes `method` (GET/POST), `path`, optional `query` (exact Auvik param names, including brackets) and `body`, and returns the unmodified JSON:API response. Backed by the new `AuvikClient.request()` in `@wyre-technology/node-auvik` 1.3.0, so it reuses the SDK's auth, region resolution, retry/backoff and error mapping.
 - **`auvik_alerts_list` now scopes by detected time, sorts, and paginates by cursor.** New optional params: `filter_detectedTimeAfter` / `filter_detectedTimeBefore` (ISO 8601 → `filter[detectedTimeAfter]` / `filter[detectedTimeBefore]`) to reach recent alerts without walking the full history; `sort` (best-effort passthrough); and `pageAfter` plus a returned `nextPageAfter` cursor for forward pagination.
 
 ### Changed
+
+- **Docker image now runs on Node.js 26 (`node:26-alpine`); Node.js 22 is the minimum.** Node.js 20 reached end of life on 2026-04-30. This releases the Node 26 base image bump merged in #78.
 - **Bumped `@wyre-technology/node-auvik` to `^1.3.0`** for the public `AuvikClient.request()` passthrough that backs the new `auvik_raw_request` tool.
 - **Bumped `@wyre-technology/node-auvik` to `^1.2.4`** and moved the billing-date and statistics-`thruTime` wire-format knowledge into the SDK (where it belongs), so the adapter no longer hand-maps it. `auvik_billing_device_usage` now works: it takes a required `deviceId` and calls the SDK's `getUsageDevice` against Auvik's per-device route `/billing/usage/device/{id}` (the SDK previously hit the non-existent `/billing/usage/device`).
+- Release images are now signed with cosign keyless signing (Sigstore, GitHub OIDC), by digest. The release workflow pin moves to `WYRE-AI/reusable-workflows@4c8ca03`, and the caller grants `actions: read` where it was missing. See "Verifying the image" in the README.
 
 ### Fixed
+- **The HTTP transport no longer exits on a malformed request (WYREAI-741).** The request
+  target was parsed against the client-supplied `Host` header, and a value that does not parse
+  (or a target such as `//`) threw inside the request listener before authentication. The
+  target is now parsed against a fixed base, so `Host` is no longer consulted, and a target
+  that still cannot be parsed gets a `400` JSON response while the server keeps running.
+
 - **`auvik_alerts_list` silently ignored `filter_status`, `filter_severity`, and `pageSize`, and exposed a non-functional `page` param.** The adapter dumped args in verbatim, so Auvik never saw `filter[status]`/`filter[severity]`/`page[first]`. The tool now maps each arg to the JSON:API param Auvik expects (`filter[...]`, `page[first]`/`page[after]`), and removes `page` — Auvik alert history is cursor-paginated, so page-number jumping was never possible.
 - **`auvik_billing_client_usage` returned `400 Field "fromDate" of required type "String!" was not provided`.** The tool exposed `fromTime`/`thruTime`, but Auvik's billing usage endpoint filters by date via the JSON:API params `filter[fromDate]`/`filter[thruDate]` (`YYYY-MM-DD`). The tools now take `fromDate`/`thruDate`; node-auvik `^1.2.4` builds the bracketed `filter[...]` params (`tenants` stays a plain scope param).
 - **`auvik_billing_device_usage` never returned data** (it hit `/billing/usage/device` with no device id). It now requires a `deviceId` and queries the correct per-device route via node-auvik `^1.2.4`.
